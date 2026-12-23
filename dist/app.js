@@ -31,8 +31,9 @@ window.addEventListener('storage', event => {
 const storageKey = 'basket-grocery-list-v1';
 let shoppingList = [];
 let connected = false, unlocked = false, busy = false, refreshing = false, generation = 0;
-let checkingSession = false;
-function canEdit() { return unlocked && connected && navigator.onLine && !busy; }
+let checkingSession = false, loggingIn = false, loggingOut = false;
+let activeList = null;
+function canEdit() { return unlocked && connected && navigator.onLine && !busy && !loggingOut; }
 // Remove data left by discontinued offline and manual locking features.
 try { for(const key of ['basket-offline-list-v1','basket-pending-lock-v1','basket-session-lock'])localStorage.removeItem(key); } catch {}
 let legacyItems = [];
@@ -42,23 +43,38 @@ const selections = new Map();
 let toastTimeout;
 function notify(message) { $('toast').textContent=message; $('toast').classList.add('visible'); clearTimeout(toastTimeout); toastTimeout=setTimeout(()=>$('toast').classList.remove('visible'),2600); }
 function updateStorageLabel(){
-  document.querySelector('.local-badge').lastChild.textContent=!unlocked?' Private shared list':busy?' Saving…':connected?' Shared list synced':' Connection lost';
+  document.querySelector('.local-badge').lastChild.textContent=!unlocked?' Shared grocery lists':busy?' Saving…':activeList==='demo'?' Demo list':connected?' Shared list synced':' Connection lost';
   const status=$('connection-status');status.hidden=connected&&unlocked;
-  status.textContent=!navigator.onLine?'An internet connection is required to use Basket.':unlocked&&!connected?'Connection lost. Reconnect to edit or see household updates.':'';
+  status.textContent=!navigator.onLine?'An internet connection is required to use Basket.':unlocked&&!connected?'Connection lost. Reconnect to edit or see list updates.':'';
   if(!status.textContent)status.hidden=true;
   $('add-form').querySelector('button').disabled=!canEdit();$('import-local').disabled=!canEdit();
+  $('logout').disabled=busy||refreshing||checkingSession||loggingOut;
 }
-function showSession(value){unlocked=value;$('basket-app').hidden=!value;$('unlock-panel').hidden=value;$('import-local').hidden=!value||!legacyItems.length;if(!value){generation++;shoppingList=[];connected=false;}renderList();updateSelection();updateStorageLabel();}
+function showSession(list){
+  if(activeList!==list||!list){
+    generation++;shoppingList=[];connected=false;
+    $('add-form').reset();$('item-name').setCustomValidity('');
+    selections.clear();renderCategory();
+    clearTimeout(toastTimeout);$('toast').classList.remove('visible');
+  }
+  activeList=list;unlocked=Boolean(list);
+  $('basket-app').hidden=!unlocked;$('unlock-panel').hidden=unlocked;$('logout').hidden=!unlocked;
+  $('list-title').firstChild.textContent=list==='demo'?'Demo grocery list':'Our grocery list';
+  $('import-local').hidden=list!=='household'||!legacyItems.length;
+  renderList();updateSelection();updateStorageLabel();
+}
 async function api(url,method='GET',data){
-  const response=await fetch(url,{method,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined});
+  const headers=data?{'Content-Type':'application/json'}:{};
+  if(url.startsWith('/api/items')&&activeList)headers['X-Basket-List']=activeList;
+  const response=await fetch(url,{method,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),headers,body:data?JSON.stringify(data):undefined});
   const result=await response.json();
-  if(!response.ok){if(response.status===401)showSession(false);throw Object.assign(new Error(result.error||'Could not save your change.'),{status:response.status});}
+  if(!response.ok){if(response.status===401)showSession(null);throw Object.assign(new Error(result.error||'Could not save your change.'),{status:response.status});}
   return result;
 }
 async function refresh(){
-  if(!unlocked||busy||refreshing||document.hidden)return;
+  if(!unlocked||busy||refreshing||loggingOut||document.hidden)return;
   if(!navigator.onLine){connected=false;renderList();updateSelection();updateStorageLabel();return;}
-  refreshing=true;const version=generation;
+  refreshing=true;updateStorageLabel();const version=generation;
   try{const result=await api('/api/items');if(version===generation&&unlocked){connected=true;shoppingList=result.items;}}
   catch{if(version===generation)connected=false;}finally{refreshing=false;renderList();updateSelection();updateStorageLabel();}
 }
@@ -122,16 +138,26 @@ $('add-form').addEventListener('submit',async event=>{event.preventDefault();con
 $('item-name').addEventListener('input',()=> $('item-name').setCustomValidity(''));
 $('add-selected').addEventListener('click',async()=>{if(!selections.size)return;const batch=[...selections.values()];if(await addItems(batch)){for(const item of batch){if(selections.get(item.name)===item)selections.delete(item.name);}renderCategory();}});
 $('clear-list').addEventListener('click',async()=>{if(!shoppingList.length || !shoppingList.every(i=>i.done))return;if(await mutate('/api/items','DELETE')){notify('List cleared. Ready for your next shop.');$('item-name').focus();}});
-$('unlock-form').addEventListener('submit',async event=>{event.preventDefault();if(checkingSession||busy)return;const version=generation;const button=$('unlock-form').querySelector('button');button.disabled=true;$('unlock-error').textContent='';try{await api('/api/session','POST',{password:$('shared-password').value});if(version!==generation)return;$('shared-password').value='';showSession(true);await refresh();}catch(error){$('unlock-error').textContent=error.message;}finally{button.disabled=false;}});
-$('import-local').addEventListener('click',async()=>{if(await mutate('/api/items','POST',{items:legacyItems.slice(0,100)})){legacyItems=legacyItems.slice(100);try{localStorage.setItem(storageKey,JSON.stringify(legacyItems));}catch{}$('import-local').hidden=!legacyItems.length;notify(legacyItems.length?'Items imported. Tap again to import the rest.':'Your device list is now shared.');}});
+$('unlock-form').addEventListener('submit',async event=>{event.preventDefault();if(checkingSession||loggingIn||busy)return;loggingIn=true;const version=generation;const button=$('unlock-form').querySelector('button');button.disabled=true;$('unlock-error').textContent='';try{const session=await api('/api/session','POST',{password:$('shared-password').value});if(version!==generation)return;$('shared-password').value='';showSession(session.list);await refresh();}catch(error){$('unlock-error').textContent=error.message;}finally{loggingIn=false;button.disabled=false;}});
+$('logout').addEventListener('click',async()=>{
+  if(!unlocked||busy||refreshing||checkingSession||loggingOut)return;
+  loggingOut=true;renderList();updateSelection();updateStorageLabel();
+  try{
+    await api('/api/session','DELETE');
+    $('unlock-form').reset();$('unlock-error').textContent='';
+    showSession(null);$('shared-password').focus();
+  }catch{notify('Could not log out. Reconnect and try again.');}
+  finally{loggingOut=false;renderList();updateSelection();updateStorageLabel();}
+});
+$('import-local').addEventListener('click',async()=>{if(activeList==='household'&&await mutate('/api/items','POST',{items:legacyItems.slice(0,100)})){legacyItems=legacyItems.slice(100);try{localStorage.setItem(storageKey,JSON.stringify(legacyItems));}catch{}$('import-local').hidden=!legacyItems.length;notify(legacyItems.length?'Items imported. Tap again to import the rest.':'Your device list is now shared.');}});
 updateStorageLabel();renderList();renderCategory();
 async function checkSession(){
-  if(checkingSession)return;
+  if(checkingSession||loggingIn||loggingOut)return;
   if(!navigator.onLine){updateStorageLabel();return;}
-  checkingSession=true;const version=generation;$('unlock-form').querySelector('button').disabled=true;
+  checkingSession=true;updateStorageLabel();const version=generation;$('unlock-form').querySelector('button').disabled=true;
   try{
     const session=await api('/api/session');if(version!==generation)return;
-    showSession(session.authenticated);$('unlock-error').textContent='';await refresh();
+    showSession(session.list);$('unlock-error').textContent='';await refresh();
   }catch(error){if(version===generation){connected=false;$('unlock-error').textContent='Cannot reach the server. Reconnect to unlock your list.';}}
   finally{checkingSession=false;$('unlock-form').querySelector('button').disabled=false;updateStorageLabel();}
 }

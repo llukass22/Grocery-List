@@ -22,17 +22,18 @@ function fixture(t,options={}){
 }
 test('SQL writes lock the list, bind item values and commit before release',async t=>{
   const {store,log}=fixture(t);
-  const result=await store.add([{id:'a',name:"Milk'); DROP TABLE basket_items; --",quantity:2,done:false}]);
+  const result=await store.add([{id:'a',name:"Milk'); DROP TABLE basket_items; --",quantity:2,done:false}],2);
   assert.deepEqual(result,[{id:'a',name:'Milk',quantity:2,done:true}]);
   assert.equal(log[0],'begin');assert.match(log[1].sql,/FOR UPDATE/);
   assert.equal(log[2].sql.includes('DROP TABLE'),false);
   assert.equal(log[2].params[1],"Milk'); DROP TABLE basket_items; --");
+  assert.deepEqual(log[1].params,[2]);assert.equal(log[2].params[4],2);assert.deepEqual(log[3].params,[2]);
   assert.deepEqual(log.slice(-2),['commit','release']);
 });
 test('updates only write changed fields',async t=>{
   const {store,log}=fixture(t);await store.update('a',{quantity:3});
   const update=log.find(entry=>entry.sql?.startsWith('UPDATE'));
-  assert.equal(update.sql,'UPDATE basket_items SET quantity = ? WHERE id = ? AND list_id = 1');assert.deepEqual(update.params,[3,'a']);
+  assert.equal(update.sql,'UPDATE basket_items SET quantity = ? WHERE id = ? AND list_id = ?');assert.deepEqual(update.params,[3,'a',1]);
 });
 test('clear rechecks completion under the write lock and rolls back if unchecked',async t=>{
   const {store,log}=fixture(t,{unchecked:true});await assert.rejects(store.clear(),{status:409});

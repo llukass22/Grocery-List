@@ -5,7 +5,9 @@ const {chromium} = require('playwright');
 const {createServer} = require('../app.cjs');
 const password = 'pwa-smoke-household-password';
 let items = [{id:'milk',name:'Milk',quantity:2,done:false}];
-const store = {read:async()=>items,add:async batch=>{items.push(...batch);return items;},update:async(id,changes)=>{Object.assign(items.find(item=>item.id===id),changes);return items;},remove:async id=>{items=items.filter(item=>item.id!==id);return items;},clear:async()=>{items=[];return items;}};
+const demoItems = [];
+const listItems = listId => listId===2?demoItems:items;
+const store = {read:async listId=>listItems(listId),add:async(batch,listId)=>{const list=listItems(listId);list.push(...batch);return list;},update:async(id,changes,listId)=>{const list=listItems(listId);Object.assign(list.find(item=>item.id===id),changes);return list;},remove:async(id,listId)=>{const list=listItems(listId);list.splice(list.findIndex(item=>item.id===id),1);return list;},clear:async listId=>{const list=listItems(listId);list.length=0;return list;}};
 (async()=>{
   const server=createServer(store,{SHARED_PASSWORD:password,SESSION_SECRET:'pwa-smoke-secret-at-least-32-characters',APP_ORIGIN:'http://localhost'});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -45,10 +47,20 @@ const store = {read:async()=>items,add:async batch=>{items.push(...batch);return
     await assert.rejects(()=>page.reload({timeout:10000}),/ERR_INTERNET_DISCONNECTED/);
     items=[...items,{id:'bread',name:'Bread',quantity:1,done:false}];
     await context.setOffline(false);await page.goto(url);await page.waitForFunction(()=>document.querySelectorAll('.item-name').length===2&&!document.querySelector('.item-toggle').disabled);
-    // Sessions persist across tabs/reloads with no manual locking controls.
+    // Sessions persist across tabs/reloads until the user logs out.
     const other=await context.newPage();await other.goto(url);await other.waitForFunction(()=>document.querySelectorAll('.item-name').length===2);
-    assert.equal(await page.locator('#logout').count(),0);
-    assert.equal(await other.locator('#logout').count(),0);
+    assert.equal(await page.locator('#logout').isVisible(),true);
+    assert.equal(await other.locator('#logout').isVisible(),true);
+    assert.equal(await page.locator('.header #theme-toggle + #logout').count(),1);
+    for (const width of [320,390,1024]) {
+      await page.setViewportSize({width,height:844});
+      const themeButton=await page.locator('#theme-toggle').boundingBox();
+      const logoutButton=await page.locator('#logout').boundingBox();
+      assert.equal(themeButton.y,logoutButton.y);
+      assert.ok(logoutButton.x>=themeButton.x+themeButton.width);
+      assert.ok(logoutButton.x+logoutButton.width<=width);
+    }
+    await page.setViewportSize({width:390,height:844});
     await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.item-name').length===2);
     assert.equal(await page.evaluate(()=>localStorage.getItem('basket-offline-list-v1')),null);
     assert.equal(await page.evaluate(()=>localStorage.getItem('basket-pending-lock-v1')),null);
@@ -60,7 +72,37 @@ const store = {read:async()=>items,add:async batch=>{items.push(...batch);return
     await page.evaluate(()=>refresh());
     assert.equal(await page.locator('#unlock-panel').isHidden(),true);
     assert.equal(await page.locator('.item-toggle').first().isEnabled(),true);
+    await page.locator('#logout').click();
+    await page.locator('#unlock-panel').waitFor({state:'visible'});
+    assert.equal(await page.locator('#logout').isHidden(),true);
+    await page.reload();
+    await page.locator('#unlock-form button').waitFor({state:'visible'});
+    assert.equal(await page.locator('#basket-app').isHidden(),true);
+    assert.equal((await page.evaluate(async()=> (await (await fetch('/api/session')).json()).authenticated)),false);
+    await other.evaluate(()=>refresh());
+    await other.locator('#unlock-panel').waitFor({state:'visible'});
+    await page.locator('#shared-password').fill(password);
+    await page.locator('#unlock-form button').click();
+    await page.waitForFunction(()=>document.querySelectorAll('.item-name').length===2);
+    const demoContext=await browser.newContext({viewport:{width:390,height:844}});
+    const demoPage=await demoContext.newPage();
+    await demoPage.goto(url);
+    assert.equal(await demoPage.locator('#demo-password').isVisible(),true);
+    const displayedPassword=await demoPage.locator('#demo-password').innerText();
+    assert.equal(displayedPassword,'password');
+    await demoPage.locator('#shared-password').fill(displayedPassword);
+    await demoPage.locator('#unlock-form button').click();
+    await demoPage.locator('#basket-app').waitFor({state:'visible'});
+    assert.equal(await demoPage.locator('#list-title').innerText(),'Demo grocery list.');
+    assert.equal(await demoPage.locator('#import-local').isHidden(),true);
+    await demoPage.locator('#item-name').fill('Demo apples');
+    await demoPage.locator('#add-form button').click();
+    await demoPage.waitForFunction(()=>document.querySelector('.item-name')?.textContent==='Demo apples');
+    assert.equal(await page.locator('.item-name').count(),2);
+    await demoPage.reload();
+    await demoPage.waitForFunction(()=>document.querySelector('.item-name')?.textContent==='Demo apples');
+    await demoContext.close();
     assert.deepEqual(errors,[]);
-    console.log('PWA browser checks passed: installation manifest, offline cache cleanup, online reconnection, persistent sessions and no Lock list controls.');
+    console.log('PWA browser checks passed: installation manifest, offline cache cleanup, online reconnection, persistent sessions and logout.');
   } finally {if(browser)await browser.close();await new Promise(resolve=>app.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});

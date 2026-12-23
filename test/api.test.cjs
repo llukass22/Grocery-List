@@ -5,23 +5,29 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const {createServer} = require('../app.cjs');
 const env = {SHARED_PASSWORD:'a-private-household-password',SESSION_SECRET:'test-session-secret-with-at-least-32-characters',APP_ORIGIN:'http://localhost:5187'};
-function request(server, method, pathname, data, cookie, origin = env.APP_ORIGIN) {
+function request(server, method, pathname, data, cookie, origin = env.APP_ORIGIN, headers = {}) {
   return new Promise((resolve,reject) => {
     const body = data === undefined ? undefined : JSON.stringify(data);
-    const req = http.request({host:'127.0.0.1',port:server.address().port,path:pathname,method,headers:{...(body ? {'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}:{}),...(cookie?{Cookie:cookie}:{}),...(origin?{Origin:origin}:{})}}, res => {
+    const req = http.request({host:'127.0.0.1',port:server.address().port,path:pathname,method,headers:{...(body ? {'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}:{}),...(cookie?{Cookie:cookie}:{}),...(origin?{Origin:origin}:{}),...headers}}, res => {
       let text='';res.on('data',chunk=>text+=chunk);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:res.headers['content-type']?.includes('json')?JSON.parse(text):text}));
     });req.on('error',reject);req.end(body);
   });
 }
 function memoryStore() {
-  const items = new Map();
-  const read = async () => [...items.values()].map(i=>({...i}));
-  return {read,add:async batch=>{for(const i of batch)if(!items.has(i.id))items.set(i.id,{...i});return read();},update:async(id,changes)=>{if(!items.has(id))throw Object.assign(new Error('Item no longer exists.'),{status:404});Object.assign(items.get(id),changes);return read();},remove:async id=>{items.delete(id);return read();},clear:async()=>{if([...items.values()].some(i=>!i.done))throw Object.assign(new Error('Check off every item before clearing the list.'),{status:409});items.clear();return [];}};
+  const lists = new Map([[1,new Map()],[2,new Map()]]);
+  const read = async (listId=1) => [...lists.get(listId).values()].map(i=>({...i}));
+  return {
+    read,
+    add:async(batch,listId=1)=>{const items=lists.get(listId);for(const i of batch)if(!items.has(i.id))items.set(i.id,{...i});return read(listId);},
+    update:async(id,changes,listId=1)=>{const items=lists.get(listId);if(!items.has(id))throw Object.assign(new Error('Item no longer exists.'),{status:404});Object.assign(items.get(id),changes);return read(listId);},
+    remove:async(id,listId=1)=>{lists.get(listId).delete(id);return read(listId);},
+    clear:async(listId=1)=>{const items=lists.get(listId);if([...items.values()].some(i=>!i.done))throw Object.assign(new Error('Check off every item before clearing the list.'),{status:409});items.clear();return [];}
+  };
 }
 async function fixture(t,store=memoryStore(),config=env) {
   const server=createServer(store,config);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));return server;
 }
-async function login(server){const result=await request(server,'POST','/api/session',{password:env.SHARED_PASSWORD});assert.equal(result.status,200);return result.headers['set-cookie'][0].split(';')[0];}
+async function login(server,password=env.SHARED_PASSWORD){const result=await request(server,'POST','/api/session',{password});assert.equal(result.status,200);return result.headers['set-cookie'][0].split(';')[0];}
 
 test('PWA assets are public with correct content types; persistent session status does not expose the cookie',async t=>{
   const server=await fixture(t);
@@ -33,16 +39,16 @@ test('PWA assets are public with correct content types; persistent session statu
   assert.equal((await request(server,'GET','/offline.js')).status,404);
   const cookie=await login(server);
   const session=await request(server,'GET','/api/session',undefined,cookie);
-  assert.deepEqual(session.body,{authenticated:true,expiresAt:null});
+  assert.deepEqual(session.body,{authenticated:true,expiresAt:null,list:'household'});
   assert.equal(session.headers['cache-control'],'no-store');
-  assert.deepEqual((await request(server,'GET','/api/session')).body,{authenticated:false,expiresAt:null});
+  assert.deepEqual((await request(server,'GET','/api/session')).body,{authenticated:false,expiresAt:null,list:null});
 });
 
 test('sessions have no fixed timeout, renew their browser cookie, and survive server restarts',async t=>{
   let now=Date.now();t.mock.method(Date,'now',()=>now);
   const server=await fixture(t);
   const result=await request(server,'POST','/api/session',{password:env.SHARED_PASSWORD});
-  assert.deepEqual(result.body,{authenticated:true,expiresAt:null});
+  assert.deepEqual(result.body,{authenticated:true,expiresAt:null,list:'household'});
   assert.match(result.headers['set-cookie'][0],/; Max-Age=31536000(?:;|$)/);
   const cookie=result.headers['set-cookie'][0].split(';')[0];
   now+=30*24*60*60*1000;
@@ -51,7 +57,7 @@ test('sessions have no fixed timeout, renew their browser cookie, and survive se
   assert.equal(items.headers['set-cookie'][0],result.headers['set-cookie'][0]);
   now+=2*365*24*60*60*1000;
   const restarted=await fixture(t);
-  assert.deepEqual((await request(restarted,'GET','/api/session',undefined,cookie)).body,{authenticated:true,expiresAt:null});
+  assert.deepEqual((await request(restarted,'GET','/api/session',undefined,cookie)).body,{authenticated:true,expiresAt:null,list:'household'});
   for(const config of [{...env,SHARED_PASSWORD:env.SHARED_PASSWORD+'-changed'},{...env,SESSION_SECRET:env.SESSION_SECRET+'-changed'}]){
     const changed=await fixture(t,memoryStore(),config);
     assert.equal((await request(changed,'GET','/api/items',undefined,cookie)).status,401);
@@ -65,7 +71,7 @@ test('valid seven-day sessions upgrade automatically; expired or malformed token
   const legacyCookie=expires=>`basket_session=${expires}.${crypto.createHmac('sha256',key).update(String(expires)).digest('hex')}`;
   const old=legacyCookie(now+24*60*60*1000);
   const session=await request(server,'GET','/api/session',undefined,old);
-  assert.deepEqual(session.body,{authenticated:true,expiresAt:null});
+  assert.deepEqual(session.body,{authenticated:true,expiresAt:null,list:'household'});
   const upgraded=session.headers['set-cookie'][0].split(';')[0];
   assert.match(upgraded,/^basket_session=persistent-[a-f0-9]{64}\.[a-f0-9]{64}$/);
   const fromItems=await request(server,'GET','/api/items',undefined,old);
@@ -89,10 +95,14 @@ test('private list: auth, cookie tampering, CSRF, secret-file isolation',async t
   assert.equal((await request(server,'DELETE','/api/items',undefined,cookie,null)).status,403);
   for(const pathname of ['/.env','/server.cjs','/schema.sql','/%2e%2e/package.json'])assert.equal((await request(server,'GET',pathname)).status,404);
   assert.equal((await request(server,'GET','/')).status,200);
-  const removedLock=await request(server,'DELETE','/api/session',undefined,cookie);
-  assert.equal(removedLock.status,404);
-  assert.equal(removedLock.headers['set-cookie'][0].split(';')[0],cookie);
-  assert.equal((await request(server,'GET','/api/session',undefined,cookie)).body.authenticated,true);
+  assert.equal((await request(server,'DELETE','/api/session',undefined,cookie,'https://other.example')).status,403);
+  const logout=await request(server,'DELETE','/api/session',undefined,cookie);
+  assert.equal(logout.status,200);
+  assert.deepEqual(logout.body,{authenticated:false,expiresAt:null,list:null});
+  assert.equal(logout.headers['set-cookie'][0],'basket_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
+  assert.equal((await request(server,'GET','/api/session',undefined,'basket_session=')).body.authenticated,false);
+  assert.equal((await request(server,'GET','/api/items',undefined,'basket_session=')).status,401);
+  assert.equal((await request(server,'GET','/api/items',undefined,await login(server))).status,200);
 });
 
 test('two devices share item operations; retries do not duplicate imported items',async t=>{
@@ -107,6 +117,34 @@ test('two devices share item operations; retries do not duplicate imported items
   assert.deepEqual((await request(server,'GET','/api/items',undefined,a)).body.items,[expected]);
   assert.equal((await request(server,'DELETE','/api/items',undefined,a)).status,200);
   assert.deepEqual((await request(server,'GET','/api/items',undefined,b)).body.items,[]);
+});
+
+test('demo visitors share their own list and cannot read or modify household items',async t=>{
+  const server=await fixture(t), household=await login(server), demo=await login(server,'password'), visitor=await login(server,'password');
+  assert.deepEqual((await request(server,'GET','/api/session',undefined,demo)).body,{authenticated:true,expiresAt:null,list:'demo'});
+  const privateItem={id:'private',name:'Household milk',quantity:1,done:false};
+  const demoItem={...privateItem,name:'Demo apples'};
+  await request(server,'POST','/api/items',{items:[privateItem]},household);
+  assert.deepEqual((await request(server,'GET','/api/items',undefined,demo)).body.items,[]);
+  assert.equal((await request(server,'PATCH','/api/items/private',{done:true},demo)).status,404);
+  assert.deepEqual((await request(server,'DELETE','/api/items/private',undefined,demo)).body.items,[]);
+  assert.equal((await request(server,'GET','/api/items',undefined,demo,env.APP_ORIGIN,{'X-Basket-List':'household'})).status,401);
+  assert.equal((await request(server,'GET','/api/items',undefined,demo.replace('demo-','persistent-'))).status,401);
+  assert.deepEqual((await request(server,'POST','/api/items',{items:[demoItem],listId:1},demo)).body.items,[demoItem]);
+  assert.deepEqual((await request(server,'GET','/api/items',undefined,visitor)).body.items,[demoItem]);
+  assert.equal((await request(server,'DELETE','/api/items',undefined,demo)).status,409);
+  assert.equal((await request(server,'PATCH','/api/items/private',{done:true},visitor)).status,200);
+  assert.equal((await request(server,'DELETE','/api/items',undefined,demo)).status,200);
+  assert.deepEqual((await request(server,'GET','/api/items',undefined,household)).body.items,[privateItem]);
+  assert.equal((await request(server,'DELETE','/api/items',undefined,household,env.APP_ORIGIN,{'X-Basket-List':'demo'})).status,401);
+});
+
+test('public login page displays the configured demo password and keeps the household password private',async t=>{
+  const server=await fixture(t,memoryStore(),{...env,DEMO_PASSWORD:'demo<&>'});
+  const page=await request(server,'GET','/');
+  assert.equal(page.status,200);
+  assert.ok(page.body.includes('<code id="demo-password">demo&lt;&amp;&gt;</code>'));
+  assert.equal(page.body.includes(env.SHARED_PASSWORD),false);
 });
 
 test('validation, stale edits and clear protection',async t=>{
@@ -133,6 +171,8 @@ test('HTTPS sessions use secure cookies and production rejects HTTP',async t=>{
   const server=await fixture(t,memoryStore(),config);
   const result=await request(server,'POST','/api/session',{password:env.SHARED_PASSWORD},undefined,config.APP_ORIGIN);
   assert.match(result.headers['set-cookie'][0],/; Secure/);
+  const logout=await request(server,'DELETE','/api/session',undefined,result.headers['set-cookie'][0].split(';')[0],config.APP_ORIGIN);
+  assert.match(logout.headers['set-cookie'][0],/; Max-Age=0; Secure/);
 });
 
 test('login attempts are limited',async t=>{

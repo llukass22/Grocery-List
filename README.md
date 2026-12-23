@@ -1,15 +1,16 @@
 # Basket
 
-A mobile-first grocery list using a Node.js API and a Hostinger MySQL-compatible (MariaDB) database. One private household list is shared by everyone who knows the household password. There are no separate user accounts.
+A mobile-first grocery list using a Node.js API and a Hostinger MySQL-compatible (MariaDB) database. The household password opens the private household list, and the demo password (`password` by default) opens a separate shared demo list. There are no separate user accounts.
 
 ## Hostinger setup
 
 1. In hPanel, create a database and database user under **Websites → Dashboard → Databases → Management**. Copy the full database name and username, including Hostinger's prefixes, and the database host provided for your application.
-2. Open phpMyAdmin for that database and import `schema.sql`. This creates the tables without deleting existing data.
+2. Open phpMyAdmin for that database and import `schema.sql`. Import it again when upgrading from the single-list version to create the demo list and scope item IDs per list while preserving existing household data.
 3. Deploy the **basket directory as a Node.js application**, including `dist`, `server.cjs`, `app.cjs`, `database.cjs`, `package.json`, and `package-lock.json`. Select Node.js 22 or newer, set the application root to this directory, install with `npm ci`, and start with `npm start` (`server.cjs` is the entry point). There is no frontend build step. This now requires a running Node.js backend; uploading only `dist` is insufficient.
 4. Set environment variables in the application's deployment settings using `.env.example` as a reference:
    - `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`: use your Hostinger database details. Port is normally 3306; verify the host in hPanel.
    - `SHARED_PASSWORD`: a long private household password, at least 12 characters.
+   - `DEMO_PASSWORD`: optional override of the showcase password, which defaults to `password`. It must differ from the household password.
    - `SESSION_SECRET`: at least 32 random characters. Generate it locally with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
    - `APP_ORIGIN`: your full public HTTPS origin, e.g. `https://groceries.example.com` (no path). Use the canonical domain; writes from another origin are rejected.
    - `NODE_ENV=production`. Hostinger may supply `PORT`; the server uses it automatically.
@@ -32,7 +33,7 @@ Basket can be installed as a Progressive Web App. Deploy the full updated `baske
 
 - On supported browsers, choose **Install Basket** when it appears, or use the browser's install menu. On iPhone/iPad, open Basket in Safari and choose **Share → Add to Home Screen**. Installation options vary by browser.
 - An internet connection is required to open, sync, and edit the list. Basket does not cache app files or save a shared list for offline viewing. Changes require server confirmation; reconnecting refreshes the list automatically.
-- Access stays signed in on this browser with no fixed session timeout. The login cookie lasts one year and is renewed on authenticated API requests. Browsers can still remove cookies, and clearing browser data requires unlocking again. There is no manual Lock list control.
+- Access stays signed in on this browser with no fixed session timeout. The login cookie lasts one year and is renewed on authenticated API requests. Choose **Log out** to clear the browser's session and return to the password screen. Browsers can still remove cookies, and clearing browser data requires unlocking again.
 - On the first online load after upgrading from the offline version, Basket deletes the old saved snapshot and its app caches and unregisters its old service worker. `dist/sw.js` remains available only to retire workers on existing installations; it does not cache or intercept requests.
 
 After deployment, reopen existing installations online and reload once to pick up the updated app. Verify installation, unlocking, shared list updates, and session persistence on a phone. Moving domains requires installing again.
@@ -42,13 +43,13 @@ After deployment, reopen existing installations online and reload once to pick u
 - Add free-text items or category selections, choose quantities from 1–10, check off items, remove individual items, and clear when every item is checked.
 - Other open devices refresh every five seconds while the page is visible. Changes to separate fields/items are saved separately. Simultaneous changes to the same field use the last committed value.
 - Writes are confirmed by the server before appearing as saved. Offline writes are not queued; connection failures are shown and the user can retry. Refresh resumes on reconnection. A timed-out write may have reached the database: refresh before retrying an add.
-- The old device-local list is preserved until you tap **Import the list saved on this device**. Import keeps each item's ID to avoid duplication on retries. It adds to the shared list and does not replace it. For more than 100 saved items, tap again to import the next batch.
+- The old device-local list is preserved until you tap **Import the list saved on this device** while signed into the household list. Import keeps each item's ID to avoid duplication on retries. It adds to the shared list and does not replace it. For more than 100 saved items, tap again to import the next batch.
 - Local browser data belongs to its original origin. If you move to a different domain, import from the old origin before migrating or export those items separately; the new domain cannot access the old domain's local storage.
 - Theme preferences stay on each device.
 - Unlock sessions have no server-side expiry. Existing unexpired seven-day sessions upgrade automatically on the next API request. Changing the household password or session secret invalidates all sessions after the server restarts.
 - Database transactions serialize writes to protect clearing against concurrent additions or unchecking.
 
-This configuration serves one household. To host unrelated households, extend the schema and authorization with separate accounts and memberships first. Login attempts are capped globally at 30/minute per server process; use hosting-level protection if exposing the application at a larger scale.
+This configuration serves one household and a shared demonstration list. Demo changes are stored separately and persist for other demo visitors. Household login attempts are capped globally at 30/minute per server process; successful demo logins do not count toward that limit. Use hosting-level protection if exposing the application at a larger scale.
 
 ## Windows local development helpers
 

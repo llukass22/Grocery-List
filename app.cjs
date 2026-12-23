@@ -11,6 +11,8 @@ const digest = value => crypto.createHash('sha256').update(value).digest();
 function createServer(store, env = process.env) {
   if (!env.SHARED_PASSWORD || env.SHARED_PASSWORD.length < 12) throw new Error('SHARED_PASSWORD must be at least 12 characters.');
   if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET must be at least 32 characters.');
+  const demoPassword = env.DEMO_PASSWORD || 'password';
+  if (demoPassword === env.SHARED_PASSWORD) throw new Error('DEMO_PASSWORD must differ from SHARED_PASSWORD.');
   const origin = new URL(env.APP_ORIGIN).origin;
   const allowedOrigins = new Set([origin]);
   for (const value of (env.APP_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean)) {
@@ -21,20 +23,22 @@ function createServer(store, env = process.env) {
   const secure = new URL(origin).protocol === 'https:';
   if (env.NODE_ENV === 'production' && !secure) throw new Error('APP_ORIGIN must use HTTPS in production.');
   const sessionKey = crypto.createHmac('sha256', env.SESSION_SECRET).update(env.SHARED_PASSWORD).digest();
-  const sign = value => crypto.createHmac('sha256', sessionKey).update(value).digest('hex');
+  const demoSessionKey = crypto.createHmac('sha256', sessionKey).update(demoPassword).digest();
+  const sign = value => crypto.createHmac('sha256', value.startsWith('demo-') ? demoSessionKey : sessionKey).update(value).digest('hex');
   // Keep the cookie across browser restarts and renew it whenever the app is used.
   // The signed session itself has no time limit.
   const cookieMaxAge = 365 * 24 * 60 * 60;
-  const cookie = value => `basket_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${cookieMaxAge}${secure ? '; Secure' : ''}`;
-  const newSession = () => `persistent-${crypto.randomBytes(32).toString('hex')}`;
+  const cookie = (value, maxAge = cookieMaxAge) => `basket_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+  const newSession = (list = 'household') => `${list === 'demo' ? 'demo' : 'persistent'}-${crypto.randomBytes(32).toString('hex')}`;
   function readSession(req) {
     const token = /(?:^|;\s*)basket_session=([^;]*)/.exec(req.headers.cookie || '')?.[1] || '';
-    const match = /^(persistent-[a-f0-9]{64}|\d+)\.([a-f0-9]{64})$/.exec(token);
+    const match = /^((?:persistent|demo)-[a-f0-9]{64}|\d+)\.([a-f0-9]{64})$/.exec(token);
     if (!match) return null;
     const [, value, signature] = match;
     // Upgrade still-valid sessions issued before persistent sign-in was added.
-    if (!value.startsWith('persistent-') && (!Number.isSafeInteger(Number(value)) || Number(value) <= Date.now())) return null;
-    return crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(sign(value), 'hex')) ? value : null;
+    if (/^\d+$/.test(value) && (!Number.isSafeInteger(Number(value)) || Number(value) <= Date.now())) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(sign(value), 'hex'))) return null;
+    return {value, list: value.startsWith('demo-') ? 'demo' : 'household'};
   }
   let loginWindow = 0, loginAttempts = 0;
   async function body(req) {
@@ -61,45 +65,61 @@ function createServer(store, env = process.env) {
       if (pathname.startsWith('/api/')) {
         if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(req.method)) throw fail(405, 'Method not allowed.');
         if (req.method !== 'GET' && !allowedOrigins.has(req.headers.origin)) throw fail(403, 'This address is not enabled for the shared list. Open the configured app address.');
+        if (pathname === '/api/session' && req.method === 'DELETE') {
+          res.setHeader('Set-Cookie', cookie('', 0));
+          return json(200, {authenticated: false, expiresAt: null, list: null});
+        }
         const session = readSession(req);
         if (session) {
-          const value = session.startsWith('persistent-') ? session : newSession();
+          const value = /^\d+$/.test(session.value) ? newSession() : session.value;
           res.setHeader('Set-Cookie', cookie(`${value}.${sign(value)}`));
         }
         if (pathname === '/api/session' && req.method === 'GET') {
-          return json(200, {authenticated: Boolean(session), expiresAt: null});
+          return json(200, {authenticated: Boolean(session), expiresAt: null, list: session?.list || null});
         }
         if (pathname === '/api/session' && req.method === 'POST') {
-          if (Date.now() - loginWindow > 60000) { loginWindow = Date.now(); loginAttempts = 0; }
-          if (++loginAttempts > 30) throw fail(429, 'Too many login attempts. Try again in a minute.');
           const data = await body(req);
-          if (typeof data?.password !== 'string' || !crypto.timingSafeEqual(digest(data.password), digest(env.SHARED_PASSWORD))) throw fail(401, 'Incorrect password.');
-          const value = newSession();
+          const password = typeof data?.password === 'string' ? digest(data.password) : null;
+          const isDemo = password && crypto.timingSafeEqual(password, digest(demoPassword));
+          if (!isDemo) {
+            if (Date.now() - loginWindow > 60000) { loginWindow = Date.now(); loginAttempts = 0; }
+            if (++loginAttempts > 30) throw fail(429, 'Too many login attempts. Try again in a minute.');
+            if (!password || !crypto.timingSafeEqual(password, digest(env.SHARED_PASSWORD))) throw fail(401, 'Incorrect password.');
+          }
+          const list = isDemo ? 'demo' : 'household';
+          const value = newSession(list);
           res.setHeader('Set-Cookie', cookie(`${value}.${sign(value)}`));
-          return json(200, {authenticated: true, expiresAt: null});
+          return json(200, {authenticated: true, expiresAt: null, list});
         }
         if (!session) throw fail(401, 'Unlock the shared list first.');
-        if (pathname === '/api/items' && req.method === 'GET') return json(200, {items: await store.read()});
+        // A tab displaying a previous list must refresh before operating on a new session.
+        if (req.headers['x-basket-list'] && req.headers['x-basket-list'] !== session.list) throw fail(401, 'Your session changed. Reopen the list.');
+        const listId = session.list === 'demo' ? 2 : 1;
+        if (pathname === '/api/items' && req.method === 'GET') return json(200, {items: await store.read(listId)});
         if (pathname === '/api/items' && req.method === 'POST') {
           const data = await body(req);
           if (!Array.isArray(data?.items) || !data.items.length || data.items.length > 100 || !data.items.every(validItem)) throw fail(400, 'Supply 1–100 valid items with quantities from 1–10.');
-          return json(200, {items: await store.add(data.items.map(item => ({id:item.id, name:item.name.trim(), quantity:item.quantity, done:item.done})))});
+          return json(200, {items: await store.add(data.items.map(item => ({id:item.id, name:item.name.trim(), quantity:item.quantity, done:item.done})), listId)});
         }
-        if (pathname === '/api/items' && req.method === 'DELETE') return json(200, {items: await store.clear()});
+        if (pathname === '/api/items' && req.method === 'DELETE') return json(200, {items: await store.clear(listId)});
         const match = /^\/api\/items\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
         if (match && req.method === 'PATCH') {
           const changes = await body(req);
           if (!changes || Array.isArray(changes) || !Object.keys(changes).length || Object.keys(changes).some(key => !['quantity','done'].includes(key)) || ('quantity' in changes && (!Number.isInteger(changes.quantity) || changes.quantity < 1 || changes.quantity > 10)) || ('done' in changes && typeof changes.done !== 'boolean')) throw fail(400, 'Invalid item changes.');
-          return json(200, {items: await store.update(match[1], changes)});
+          return json(200, {items: await store.update(match[1], changes, listId)});
         }
-        if (match && req.method === 'DELETE') return json(200, {items: await store.remove(match[1])});
+        if (match && req.method === 'DELETE') return json(200, {items: await store.remove(match[1], listId)});
         throw fail(404, 'API route not found.');
       }
       if (!['GET', 'HEAD'].includes(req.method)) throw fail(405, 'Method not allowed.');
       // Only public assets are served; credentials and server files stay private.
       const file = pathname === '/' ? 'index.html' : pathname.slice(1);
       if (!['index.html','app.js','styles.css','favicon.svg','manifest.webmanifest','sw.js','icon-192.png','icon-512.png','apple-touch-icon.png'].includes(file)) throw fail(404, 'Not found.');
-      const data = await fs.readFile(path.join(root, file));
+      let data = await fs.readFile(path.join(root, file));
+      if (file === 'index.html') {
+        const escapedPassword = demoPassword.replace(/[&<>]/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[character]));
+        data = data.toString('utf8').replace('<code id="demo-password">password</code>', () => `<code id="demo-password">${escapedPassword}</code>`);
+      }
       res.writeHead(200, {'Content-Type':types[path.extname(file)], 'Cache-Control':'no-cache'});
       res.end(req.method === 'HEAD' ? undefined : data);
     } catch (error) {

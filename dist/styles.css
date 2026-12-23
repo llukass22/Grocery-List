@@ -5,9 +5,11 @@
 /* Theme controls and dark palette. */
 :root{color-scheme:light}
 .header-actions{display:flex;align-items:center;gap:18px}
-.theme-toggle{display:flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:transparent;color:var(--green);font-size:12px;white-space:nowrap}
-.theme-toggle:hover{background:var(--mint)}
-.theme-toggle svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.header-controls{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.theme-toggle,.logout-button{display:flex;align-items:center;justify-content:center;gap:7px;min-height:40px;padding:8px 11px;border:1px solid var(--line);border-radius:9px;background:transparent;color:var(--green);font-size:12px;white-space:nowrap}
+.theme-toggle:hover,.logout-button:hover:not(:disabled){background:var(--mint)}
+.theme-toggle svg,.logout-button svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.logout-button:disabled{opacity:.55}
 [data-theme=dark] .brand-dot,[data-theme=dark] h1>span{color:#aaaaaa}
 [data-theme=dark] .local-badge span{background:#999999}
 [data-theme=dark] :is(button,a,input,select):focus-visible{outline-color:#bdbdbd}
@@ -40,7 +42,7 @@
 [data-theme=dark] .category-tab:hover,[data-theme=dark] .category-tab[aria-selected=true]{background:#303030;color:#f0f0f0}
 [data-theme=dark] .category-tab[aria-selected=true]{border-color:#d4d4d4;box-shadow:inset 0 0 0 .5px #d4d4d4}
 [data-theme=dark] .category-tab[aria-selected=true]:after{background:#d4d4d4}
-@media(max-width:700px){.header-actions{gap:10px}.theme-toggle{width:40px;padding:8px}.theme-toggle>span{display:none}}
+@media(max-width:700px){.header-actions,.header-controls{gap:10px}.theme-toggle,.logout-button{width:40px;padding:8px}.theme-toggle>span,.logout-button>span{display:none}}
 @media(max-width:360px){.header-inner{padding:0 12px;gap:10px}.header-actions{gap:7px}}
 /* Larger square category tiles for phone screens. */
 @media(max-width:700px){
@@ -87,6 +89,9 @@
 .unlock-form input{font:inherit;padding:12px;border:1px solid var(--border,#ccc);border-radius:10px;background:transparent;color:inherit}
 .unlock-form .add-button{justify-content:center;padding:14px}
 #unlock-error{color:#b84232}
+#unlock-error:empty{margin:0}
+.demo-credentials{display:flex;flex-direction:column;gap:8px;margin-top:20px;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--mint);color:var(--green);font-size:14px;line-height:1.5}
+.demo-credentials code{display:inline-block;margin-left:6px;padding:2px 8px;border:1px solid var(--line);border-radius:5px;font-size:14px;font-weight:600;overflow-wrap:anywhere;user-select:all}
 .import-button{margin-bottom:16px}
 .pwa-bar{max-width:1040px;margin:12px auto;padding:0 24px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;color:var(--muted);font-size:14px;line-height:1.5}
 .pwa-bar p{margin:0;flex:1 1 240px}
@@ -95,7 +100,7 @@
 .progress-copy{align-items:center;flex-wrap:nowrap}
 .progress-copy #progress-text{min-width:0}
 .progress-copy .clear-button{flex-shrink:0;padding:4px 0}
-@media(max-width:550px){.unlock-panel{margin:28px 16px}.header-actions{flex-wrap:wrap}.header-actions .local-badge{font-size:11px}}
+@media(max-width:550px){.unlock-panel{margin:28px 16px}.header-actions{flex-wrap:wrap;justify-content:flex-end}.header-actions .local-badge{font-size:11px}}
 .list-card>.add-form{margin-top:24px}
 @media(max-width:700px){.list-card>.add-form{margin-top:16px}}
 
@@ -109,4 +114,29 @@
 .category-accordion{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows .32s ease,opacity .24s ease,visibility 0s .32s}
 .category-accordion[data-open=true]{grid-template-rows:1fr;opacity:1;visibility:visible;transition:grid-template-rows .32s ease,opacity .24s ease,visibility 0s}
 .category-accordion-inner{min-height:0;overflow:hidden}
+
+/* Give light surfaces clear edges and readable secondary text. */
+:root:not([data-theme=dark]){background:#e5e9e6;--muted:#526057;--line:#b8c2bb;--mint:#dce9df}
+:root:not([data-theme=dark]) .list-card,
+:root:not([data-theme=dark]) .category-panel{border-color:#a6b3aa;box-shadow:0 3px 12px #253c3114}
+:root:not([data-theme=dark]) .header{border-bottom-color:#b8c2bb;box-shadow:0 2px 6px #253c310a}
+:root:not([data-theme=dark]) .category-toggle{padding:16px;border:1px solid #a6b3aa;border-radius:12px;background:#fff;box-shadow:0 2px 6px #253c310d}
+:root:not([data-theme=dark]) .category-toggle:hover{background:#f0f5f1}
+:root:not([data-theme=dark]) .category-tab{border-color:#a6b3aa;color:#405247;box-shadow:0 2px 5px #253c310d}
+:root:not([data-theme=dark]) .category-tab[aria-selected=true]{background:#dce9df;border-color:#244f3d;box-shadow:inset 0 0 0 1px #244f3d;color:#244f3d}
+:root:not([data-theme=dark]) :is(.add-form input,.quantity-wrap,.product-row select,.unlock-form input){background:#f5f7f5;border-color:#86978b}
+:root:not([data-theme=dark]) .add-form input::placeholder{color:#5d6b61}
+:root:not([data-theme=dark]) :is(.header-note,.local-badge,.eyebrow,.browse-note,.empty-state p,.panel-title p,.panel-count,.panel-footer>span,.quantity-wrap>span,footer,.footer-brand){color:#526057}
+:root:not([data-theme=dark]) :is(.shopping-row,.product-row,.panel-heading,.panel-footer,.progress-section){border-color:#c5cec7}
+:root:not([data-theme=dark]) :is(.panel-heading,.panel-footer,.progress-section){background:#edf2ee}
+:root:not([data-theme=dark]) :is(.check-circle,.product-choice input){border-color:#788b7d}
+:root:not([data-theme=dark]) :is(.count-badge,.row-quantity){background:#e3ebe5;color:#405247}
+:root:not([data-theme=dark]) .remove-item{color:#66776a}
+:root:not([data-theme=dark]) .remove-item:hover{color:#a3483a}
+:root:not([data-theme=dark]) .done .item-name{color:#68776c}
+:root:not([data-theme=dark]) .progress-copy{color:#526057}
+:root:not([data-theme=dark]) .add-button:disabled{background:#dde4de;color:#647367}
+:root:not([data-theme=dark]) :is(.theme-toggle,.logout-button){background:#fff;border-color:#86978b}
+:root:not([data-theme=dark]) :is(.theme-toggle,.logout-button):hover{background:#dce9df}
+:root:not([data-theme=dark]) :is(button,a,input,select):focus-visible{outline-color:#244f3d}
 
